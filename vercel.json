@@ -1,7 +1,10 @@
 {
-  "builds": [{ "src": "index.py", "use": "@vercel/python" }],
-  "routes": [{ "src": "/(.*)", "dest": "index.py" }],
-  "functions": {
-    "index.py": { "memory": 1024, "maxDuration": 60, "includeFiles": ["logo/**"] }
-  }
+  "builds": [
+    {
+      "src": "index.py",
+      "use": "@vercel/python",
+      "config": { "maxDuration": 60, "memory": 1024, "includeFiles": ["logo/**"] }
+    }
+  ],
+  "routes": [{ "src": "/(.*)", "dest": "index.py" }]
 }
