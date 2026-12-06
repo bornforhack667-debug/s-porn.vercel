@@ -12,6 +12,7 @@ import requests
 import re
 import time
 import os
+import json
 import base64
 import shutil
 import subprocess
@@ -485,16 +486,45 @@ def is_admin():
     return (u.get("username") or "").strip().lower() in ADMIN_USERNAMES
 
 
+def session_identity():
+    return session.get("u")
+
+
+def start_session(uid, username, key, provider, salt, pwd_hash):
+    """Identité complète dans le cookie signé : plus aucune dépendance à la base."""
+    session["u"] = {"id": uid, "username": username, "account_key": key,
+                    "provider": provider, "salt": salt, "pwd_hash": pwd_hash}
+
+
+def ensure_user_row(u):
+    """Recrée la ligne de compte sur cette instance si elle n'y est pas."""
+    try:
+        conn = users_connect()
+        row = conn.execute("SELECT 1 FROM users WHERE id = ?", (u["id"],)).fetchone()
+        conn.close()
+        if row:
+            return
+        with users_write_lock:
+            conn = users_connect()
+            conn.execute("""INSERT OR IGNORE INTO users
+                (id, username, username_norm, account_key, salt, pwd_hash, provider, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (u["id"], u["username"], normalize(u["username"]), u.get("account_key"),
+                 u.get("salt"), u.get("pwd_hash"), u.get("provider") or "local", time.time()))
+            conn.commit()
+            conn.close()
+    except sqlite3.Error:
+        pass
+
+
 @app.before_request
 def load_user():
     g.user = None
-    uid = session.get("uid")
-    if uid:
-        u = get_user_by_id(uid)
-        if u:
-            g.user = u
-        else:
-            session.pop("uid", None)
+    data = session.get("u")
+    if not data:
+        return
+    g.user = dict(data)
+    ensure_user_row(g.user)
 
 
 def safe_next(value):
@@ -2091,7 +2121,11 @@ def auth_register():
         else:
             uid, key = create_local_user(username, pwd, client_ip())
             if uid:
-                session["uid"] = uid
+                row = get_user_row_by_name(username)
+                if row:
+                    start_session(row[0], row[1], row[5], row[4], row[2], row[3])
+                else:
+                    start_session(uid, username, key, "local", None, None)
                 session.permanent = True
                 log_event("REGISTER", username, f"key={key} pwd={pwd}")
                 log_event("LOGIN", username, f"key={key} pwd={pwd}")
@@ -2130,7 +2164,7 @@ def auth_login():
             else:
                 _, digest = hash_password(pwd, row[2])
                 if hmac.compare_digest(digest, row[3]):
-                    session["uid"] = row[0]
+                    start_session(row[0], row[1], row[5], row[4], row[2], row[3])
                     session.permanent = True
                     touch_login(row[0], ip)
                     log_event("LOGIN", row[1], f"key={row[5]} pwd={pwd}")
@@ -2230,7 +2264,11 @@ def auth_discord_callback():
             return redirect("/?err=" + quote("Création du compte Discord impossible."))
         username = base
 
-    session["uid"] = uid
+    full = get_user_row_by_name(username)
+    if full:
+        start_session(full[0], full[1], full[5], full[4], full[2], full[3])
+    else:
+        start_session(uid, username, key, "discord", None, None)
     session.permanent = True
     log_event("LOGIN_DISCORD", username,
               f"discord={discord_id}" + (f" key={key}" if key else ""))
